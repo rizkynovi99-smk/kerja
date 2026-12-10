@@ -187,9 +187,11 @@
       amount: Number(row[6]) || 0
     });
   }
+  var cfgSheet = ss.getSheetByName('Pengaturan');
+  var orgName = cfgSheet ? String(cfgSheet.getRange('B1').getValue() || '').trim() : '';
   return ContentService.createTextOutput(JSON.stringify({
     status: 'ok',
-    orgName: ss.getName(),
+    orgName: orgName || ss.getName(),
     transactions: transactions
   })).setMimeType(ContentService.MimeType.JSON);
 }
@@ -208,13 +210,69 @@ function doPost(e) {
     });
     sheet.getRange(2, 1, rows.length, 7).setValues(rows);
   }
+  if (payload.orgName !== undefined) {
+    var cfgSheet = ss.getSheetByName('Pengaturan') || ss.insertSheet('Pengaturan');
+    cfgSheet.getRange('A1').setValue('Nama Organisasi / Proyek');
+    cfgSheet.getRange('B1').setValue(String(payload.orgName || ''));
+  }
   return ContentService.createTextOutput(JSON.stringify({
     status: 'ok',
-    count: list.length
+    count: list.length,
+    orgName: payload.orgName || ''
   })).setMimeType(ContentService.MimeType.JSON);
 }</pre>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- New Project Modal -->
+  <div id="project-modal" class="no-print fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+    <div class="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
+      <div class="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+        <div class="flex items-center gap-2.5">
+          <div class="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700">
+            <i data-lucide="folder-plus" class="h-5 w-5"></i>
+          </div>
+          <div>
+            <h3 class="text-base font-bold text-slate-900">Tambah Proyek Baru</h3>
+            <p class="text-xs text-slate-500">Setiap proyek memiliki catatan transaksi &amp; koneksi Sheet terpisah</p>
+          </div>
+        </div>
+        <button id="btn-close-project-modal" type="button" class="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition">
+          <i data-lucide="x" class="h-4 w-4"></i>
+        </button>
+      </div>
+
+      <form id="new-project-form" class="mt-4 space-y-4">
+        <div>
+          <label for="new-project-name" class="block text-xs font-semibold text-slate-700 mb-1">Nama Proyek / Organisasi</label>
+          <input id="new-project-name" type="text" required placeholder="Contoh: Proyek Renovasi Masjid / Kas Event" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-800 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20" />
+        </div>
+
+        <div>
+          <label for="new-project-sheet-url" class="block text-xs font-semibold text-slate-700 mb-1">URL Web App Google Sheets (Opsional)</label>
+          <input id="new-project-sheet-url" type="url" placeholder="https://script.google.com/macros/s/.../exec" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-800 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20" />
+          <p class="mt-1 text-[11px] text-slate-500">Kosongkan jika ingin menyimpan di browser saja, atau isi URL /exec sheet khusus proyek ini.</p>
+        </div>
+
+        <div>
+          <label for="new-project-template" class="block text-xs font-semibold text-slate-700 mb-1">Data Awal</label>
+          <select id="new-project-template" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:border-emerald-500 focus:outline-none">
+            <option value="empty">Mulai Kosong (0 transaksi)</option>
+            <option value="sample">Isi dengan Data Contoh</option>
+          </select>
+        </div>
+
+        <div class="flex justify-end gap-2 pt-2">
+          <button id="btn-cancel-project-modal" type="button" class="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition">
+            Batal
+          </button>
+          <button type="submit" class="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition">
+            Buat Proyek
+          </button>
+        </div>
+      </form>
     </div>
   </div>
 
@@ -267,6 +325,7 @@ function doPost(e) {
           <p class="text-xs font-semibold uppercase tracking-wider text-slate-500">Laporan Rekapitulasi Keuangan</p>
           <h2 id="print-org-name" class="text-xl font-bold text-slate-900 mt-0.5">Komunitas / Proyek Bersama</h2>
           <p id="print-period-label" class="text-xs text-slate-600 mt-1">Periode: Semua Tanggal</p>
+          <p id="print-pic-label" class="hidden text-xs font-semibold text-slate-800 mt-0.5"></p>
         </div>
         <div class="text-right text-xs text-slate-600">
           <p>Dicetak pada:</p>
@@ -275,23 +334,42 @@ function doPost(e) {
       </div>
     </section>
 
-    <!-- Organization Name Bar (Screen) -->
-    <section class="no-print flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:flex-row sm:items-center sm:justify-between">
-      <div class="flex flex-1 items-center gap-3">
-        <label for="org-name-input" class="text-xs font-semibold uppercase tracking-wide text-slate-500 whitespace-nowrap">Nama Organisasi / Proyek</label>
-        <input id="org-name-input" type="text" placeholder="Contoh: Karang Taruna / Proyek Renovasi" class="w-full max-w-md rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-800 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20" />
+    <!-- Multi-Project Switcher & Organization Name Bar (Screen) -->
+    <section class="no-print flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+      <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div class="flex flex-wrap items-center gap-2.5">
+          <label for="project-select" class="text-xs font-semibold uppercase tracking-wide text-slate-500 whitespace-nowrap">Proyek Aktif</label>
+          <select id="project-select" class="min-w-[200px] max-w-xs rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-sm font-semibold text-slate-800 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20">
+          </select>
+          <button id="btn-new-project" type="button" class="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 transition">
+            <i data-lucide="plus" class="h-3.5 w-3.5"></i>
+            <span>Proyek Baru</span>
+          </button>
+          <button id="btn-delete-project" type="button" class="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 transition" title="Hapus proyek yang sedang aktif">
+            <i data-lucide="trash-2" class="h-3.5 w-3.5"></i>
+            <span>Hapus Proyek</span>
+          </button>
+        </div>
+
+        <div class="flex flex-1 items-center gap-2.5 lg:max-w-md">
+          <label for="org-name-input" class="text-xs font-semibold uppercase tracking-wide text-slate-500 whitespace-nowrap">Nama</label>
+          <input id="org-name-input" type="text" placeholder="Contoh: Karang Taruna / Proyek Renovasi" class="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-800 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20" />
+        </div>
       </div>
-      <div class="flex items-center gap-2 text-xs text-slate-500">
-        <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 font-medium text-emerald-700">
+
+      <div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-xs text-slate-500">
+        <span class="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 font-medium text-emerald-700">
           <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
-          Tersimpan otomatis di browser
+          <span>Data tiap proyek tersimpan terpisah &amp; otomatis di browser</span>
         </span>
-        <button id="btn-load-sample" type="button" class="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 transition">
-          Muat Contoh
-        </button>
-        <button id="btn-clear-all" type="button" class="rounded-lg border border-rose-200 px-2.5 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50 transition">
-          Kosongkan
-        </button>
+        <div class="flex items-center gap-2">
+          <button id="btn-load-sample" type="button" class="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 transition">
+            Muat Contoh
+          </button>
+          <button id="btn-clear-all" type="button" class="rounded-lg border border-rose-200 px-2.5 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50 transition">
+            Kosongkan
+          </button>
+        </div>
       </div>
     </section>
 
@@ -421,7 +499,7 @@ function doPost(e) {
           <div class="print-card rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
             <div class="mb-3 flex items-center justify-between">
               <h3 class="text-sm font-bold text-slate-900">Perbandingan Pemasukan &amp; Pengeluaran</h3>
-              <span class="text-xs text-slate-400">Sesuai filter</span>
+              <span id="chart-filter-badge" class="text-xs font-medium text-emerald-600">Semua data</span>
             </div>
             <div class="relative h-64">
               <canvas id="chart-comparison"></canvas>
@@ -451,13 +529,19 @@ function doPost(e) {
       <div class="no-print border-b border-slate-200 bg-slate-50/70 p-4 space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h2 class="text-base font-bold text-slate-900">Daftar Mutasi Transaksi</h2>
-          <button id="btn-reset-filter" type="button" class="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 transition">
-            <i data-lucide="rotate-ccw" class="h-3.5 w-3.5"></i>
-            Reset Filter
-          </button>
+          <div class="flex flex-wrap items-center gap-2">
+            <button id="btn-print-filtered" type="button" class="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 transition">
+              <i data-lucide="printer" class="h-3.5 w-3.5"></i>
+              <span id="btn-print-filtered-text">Cetak Sesuai Filter</span>
+            </button>
+            <button id="btn-reset-filter" type="button" class="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 transition">
+              <i data-lucide="rotate-ccw" class="h-3.5 w-3.5"></i>
+              Reset Filter
+            </button>
+          </div>
         </div>
 
-        <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+        <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-6">
           <div>
             <label for="filter-start" class="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-1">Dari Tanggal</label>
             <input id="filter-start" type="date" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-emerald-500 focus:outline-none" />
@@ -478,6 +562,12 @@ function doPost(e) {
             <label for="filter-category" class="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-1">Kategori</label>
             <select id="filter-category" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-emerald-500 focus:outline-none">
               <option value="all">Semua Kategori</option>
+            </select>
+          </div>
+          <div>
+            <label for="filter-pic" class="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-1">PIC</label>
+            <select id="filter-pic" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-emerald-500 focus:outline-none">
+              <option value="all">Semua PIC</option>
             </select>
           </div>
           <div>
@@ -517,6 +607,22 @@ function doPost(e) {
       </div>
     </section>
 
+    <!-- Print-Only Signature Footer -->
+    <section class="print-only print-break-avoid mt-8 pt-6">
+      <div class="grid grid-cols-2 gap-12 text-center text-xs text-slate-700">
+        <div>
+          <p id="print-sig-left-role">Penanggung Jawab / PIC</p>
+          <div class="h-16"></div>
+          <p id="print-sig-left-name" class="font-semibold text-slate-900 border-t border-slate-400 inline-block px-6 pt-1">( ........................................ )</p>
+        </div>
+        <div>
+          <p>Mengetahui, Bendahara / Pimpinan</p>
+          <div class="h-16"></div>
+          <p class="font-semibold text-slate-900 border-t border-slate-400 inline-block px-6 pt-1">( ........................................ )</p>
+        </div>
+      </div>
+    </section>
+
   </main>
 
   <script>
@@ -527,7 +633,9 @@ function doPost(e) {
       const ORG_NAME_KEY = 'kas_organisasi_name_v1';
       const SHEET_URL_KEY = 'kas_organisasi_sheet_url_v1';
       const SHEET_AUTO_KEY = 'kas_organisasi_sheet_auto_v1';
-      const DEFAULT_SHEET_URL = 'https://script.google.com/macros/s/AKfycbzGR-xA-fS5Q7ChA6q_pydYDxn__dc8ASsMVqrYcgTRnQX_kB4Ej3SzCIazZXGf0vXI/exec';
+      const OLD_DEFAULT_SHEET_URL = 'https://script.google.com/macros/s/AKfycbzGR-xA-fS5Q7ChA6q_pydYDxn__dc8ASsMVqrYcgTRnQX_kB4Ej3SzCIazZXGf0vXI/exec';
+      const DEFAULT_SHEET_URL = 'https://script.google.com/macros/s/AKfycby855_xG4yDs-JZEyDimnl5_ZnhP21Tc9oM9RUWOYLEiRVyLMAyAqz_5Gdpe5ChHtJd/exec';
+      const PROJECTS_KEY = 'kas_organisasi_projects_v2';
 
       const DEFAULT_CATEGORIES = {
         income: [
@@ -615,6 +723,8 @@ function doPost(e) {
       ];
 
       // State
+      let projects = [];
+      let activeProjectId = '';
       let transactions = [];
       let orgName = 'Komunitas / Proyek Bersama';
       let chartComparison = null;
@@ -628,8 +738,20 @@ function doPost(e) {
 
       // DOM Refs
       const orgNameInput = document.getElementById('org-name-input');
+      const projectSelect = document.getElementById('project-select');
+      const btnNewProject = document.getElementById('btn-new-project');
+      const btnDeleteProject = document.getElementById('btn-delete-project');
+      const projectModal = document.getElementById('project-modal');
+      const btnCloseProjectModal = document.getElementById('btn-close-project-modal');
+      const btnCancelProjectModal = document.getElementById('btn-cancel-project-modal');
+      const newProjectForm = document.getElementById('new-project-form');
+      const newProjectNameInput = document.getElementById('new-project-name');
+      const newProjectSheetUrlInput = document.getElementById('new-project-sheet-url');
+      const newProjectTemplateSelect = document.getElementById('new-project-template');
       const printOrgName = document.getElementById('print-org-name');
       const printPeriodLabel = document.getElementById('print-period-label');
+      const printPicLabel = document.getElementById('print-pic-label');
+      const printSigLeftName = document.getElementById('print-sig-left-name');
       const printDateNow = document.getElementById('print-date-now');
 
       const txForm = document.getElementById('tx-form');
@@ -651,6 +773,7 @@ function doPost(e) {
       const filterEnd = document.getElementById('filter-end');
       const filterType = document.getElementById('filter-type');
       const filterCategory = document.getElementById('filter-category');
+      const filterPic = document.getElementById('filter-pic');
       const filterSearch = document.getElementById('filter-search');
       const btnResetFilter = document.getElementById('btn-reset-filter');
 
@@ -666,8 +789,11 @@ function doPost(e) {
       const tableFoot = document.getElementById('tx-table-foot');
       const emptyState = document.getElementById('empty-state');
       const chartCatMode = document.getElementById('chart-cat-mode');
+      const chartFilterBadge = document.getElementById('chart-filter-badge');
 
       const btnPrint = document.getElementById('btn-print');
+      const btnPrintFiltered = document.getElementById('btn-print-filtered');
+      const btnPrintFilteredText = document.getElementById('btn-print-filtered-text');
       const btnExportJson = document.getElementById('btn-export-json');
       const inputImportJson = document.getElementById('input-import-json');
       const btnExportCsv = document.getElementById('btn-export-csv');
@@ -750,9 +876,46 @@ function doPost(e) {
         modalConfirmCallback = null;
       }
 
-      // Storage
+      // Storage & Multi-Project Management
+      function syncCurrentStateToActiveProject() {
+        const proj = projects.find(p => p.id === activeProjectId);
+        if (proj) {
+          proj.name = orgName;
+          proj.transactions = transactions;
+          proj.sheetWebAppUrl = sheetWebAppUrl;
+          proj.sheetAutoSync = sheetAutoSync;
+        }
+      }
+
+      function applyActiveProjectToState() {
+        const proj = projects.find(p => p.id === activeProjectId) || projects[0];
+        if (!proj) return;
+        activeProjectId = proj.id;
+        orgName = proj.name || 'Proyek Baru';
+        transactions = Array.isArray(proj.transactions) ? proj.transactions : [];
+        sheetWebAppUrl = proj.sheetWebAppUrl !== undefined ? proj.sheetWebAppUrl : '';
+        sheetAutoSync = proj.sheetAutoSync !== undefined ? proj.sheetAutoSync : true;
+        orgNameInput.value = orgName;
+      }
+
+      function renderProjectSelect() {
+        projectSelect.innerHTML = '';
+        projects.forEach(p => {
+          const opt = document.createElement('option');
+          opt.value = p.id;
+          opt.textContent = (p.name || 'Proyek Tanpa Nama') + ' (' + (Array.isArray(p.transactions) ? p.transactions.length : 0) + ')';
+          projectSelect.appendChild(opt);
+        });
+        projectSelect.value = activeProjectId;
+      }
+
       function saveToStorage() {
+        syncCurrentStateToActiveProject();
         try {
+          localStorage.setItem(PROJECTS_KEY, JSON.stringify({
+            activeProjectId: activeProjectId,
+            projects: projects
+          }));
           localStorage.setItem(STORAGE_KEY, JSON.stringify(transactions));
           localStorage.setItem(ORG_NAME_KEY, orgName);
           localStorage.setItem(SHEET_URL_KEY, sheetWebAppUrl);
@@ -760,30 +923,88 @@ function doPost(e) {
         } catch (e) {
           // Ignore storage quota or sandbox restriction errors
         }
+        renderProjectSelect();
       }
 
       function loadFromStorage() {
         try {
-          const savedName = localStorage.getItem(ORG_NAME_KEY);
-          if (savedName) orgName = savedName;
-          const savedUrl = localStorage.getItem(SHEET_URL_KEY);
-          sheetWebAppUrl = savedUrl !== null ? savedUrl : DEFAULT_SHEET_URL;
-          const savedAuto = localStorage.getItem(SHEET_AUTO_KEY);
-          sheetAutoSync = savedAuto !== null ? savedAuto === '1' : true;
-
-          const raw = localStorage.getItem(STORAGE_KEY);
-          if (raw) {
-            const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed)) {
-              transactions = parsed;
+          const rawV2 = localStorage.getItem(PROJECTS_KEY);
+          if (rawV2) {
+            const parsedV2 = JSON.parse(rawV2);
+            if (parsedV2 && Array.isArray(parsedV2.projects) && parsedV2.projects.length > 0) {
+              projects = parsedV2.projects.map(p => (
+                p.sheetWebAppUrl === OLD_DEFAULT_SHEET_URL
+                  ? { ...p, sheetWebAppUrl: DEFAULT_SHEET_URL }
+                  : p
+              ));
+              activeProjectId = parsedV2.activeProjectId || projects[0].id;
+              applyActiveProjectToState();
+              saveToStorage();
               return;
             }
           }
+
+          // Migrate existing v1 data into first project
+          const savedName = localStorage.getItem(ORG_NAME_KEY) || 'Komunitas / Proyek Bersama';
+          const savedUrl = localStorage.getItem(SHEET_URL_KEY);
+          const urlV1 = savedUrl !== null ? savedUrl : DEFAULT_SHEET_URL;
+          const savedAuto = localStorage.getItem(SHEET_AUTO_KEY);
+          const autoV1 = savedAuto !== null ? savedAuto === '1' : true;
+          let txV1 = SAMPLE_TRANSACTIONS.map(item => ({ ...item }));
+          const rawV1 = localStorage.getItem(STORAGE_KEY);
+          if (rawV1) {
+            const parsedV1 = JSON.parse(rawV1);
+            if (Array.isArray(parsedV1)) txV1 = parsedV1;
+          }
+
+          projects = [{
+            id: 'proj-default',
+            name: savedName,
+            transactions: txV1,
+            sheetWebAppUrl: urlV1,
+            sheetAutoSync: autoV1
+          }];
+          activeProjectId = 'proj-default';
+          applyActiveProjectToState();
+          saveToStorage();
+          return;
         } catch (e) {
-          // Fallback to sample data
+          // Fallback to default project
         }
-        transactions = SAMPLE_TRANSACTIONS.map(item => ({ ...item }));
+        projects = [{
+          id: 'proj-default',
+          name: 'Komunitas / Proyek Bersama',
+          transactions: SAMPLE_TRANSACTIONS.map(item => ({ ...item })),
+          sheetWebAppUrl: DEFAULT_SHEET_URL,
+          sheetAutoSync: true
+        }];
+        activeProjectId = 'proj-default';
+        applyActiveProjectToState();
         saveToStorage();
+      }
+
+      function switchProject(projectId) {
+        if (projectId === activeProjectId) return;
+        syncCurrentStateToActiveProject();
+        activeProjectId = projectId;
+        applyActiveProjectToState();
+        saveToStorage();
+
+        filterStart.value = '';
+        filterEnd.value = '';
+        filterType.value = 'all';
+        filterCategory.value = 'all';
+        filterPic.value = 'all';
+        filterSearch.value = '';
+
+        resetForm();
+        updateSheetStatusUI();
+        startAutoPullLoop();
+        renderAll();
+        showToast('Beralih ke proyek: ' + orgName);
+        if (sheetAutoSync && sheetWebAppUrl) {
+          pullFromGoogleSheet(true, false);
+        }
       }
 
       // Form Category & Type Helpers
@@ -862,11 +1083,40 @@ function doPost(e) {
         }
       }
 
+      function populateFilterPics() {
+        const currentVal = filterPic.value;
+        const usedPics = Array.from(new Set(transactions.map(t => (t.pic || '').trim()).filter(Boolean))).sort();
+        const hasEmptyPic = transactions.some(t => !(t.pic || '').trim());
+
+        filterPic.innerHTML = '<option value="all">Semua PIC</option>';
+        usedPics.forEach(pic => {
+          const opt = document.createElement('option');
+          opt.value = pic;
+          opt.textContent = pic;
+          filterPic.appendChild(opt);
+        });
+        if (hasEmptyPic) {
+          const emptyOpt = document.createElement('option');
+          emptyOpt.value = '__none__';
+          emptyOpt.textContent = 'Tanpa PIC';
+          filterPic.appendChild(emptyOpt);
+        }
+
+        if (currentVal === '__none__' && hasEmptyPic) {
+          filterPic.value = '__none__';
+        } else if (usedPics.includes(currentVal)) {
+          filterPic.value = currentVal;
+        } else {
+          filterPic.value = 'all';
+        }
+      }
+
       function getFilteredTransactions() {
         const start = filterStart.value;
         const end = filterEnd.value;
         const type = filterType.value;
         const cat = filterCategory.value;
+        const pic = filterPic.value;
         const q = filterSearch.value.trim().toLowerCase();
 
         return transactions
@@ -875,6 +1125,11 @@ function doPost(e) {
             if (end && t.date > end) return false;
             if (type !== 'all' && t.type !== type) return false;
             if (cat !== 'all' && t.category !== cat) return false;
+            if (pic !== 'all') {
+              const txPic = (t.pic || '').trim();
+              if (pic === '__none__' && txPic !== '') return false;
+              if (pic !== '__none__' && txPic !== pic) return false;
+            }
             if (q) {
               const hay = `${t.description} ${t.category} ${t.pic || ''}`.toLowerCase();
               if (!hay.includes(q)) return false;
@@ -897,6 +1152,20 @@ function doPost(e) {
           printPeriodLabel.textContent = `Periode: Hingga ${formatDateID(e)}`;
         } else {
           printPeriodLabel.textContent = 'Periode: Semua Tanggal';
+        }
+        if (filterPic.value !== 'all') {
+          const picLabel = filterPic.value === '__none__' ? 'Tanpa PIC' : filterPic.value;
+          printPicLabel.textContent = 'Penanggung Jawab / PIC: ' + picLabel;
+          printPicLabel.classList.remove('hidden');
+          btnPrintFilteredText.textContent = 'Cetak Laporan PIC: ' + picLabel;
+          printSigLeftName.textContent = filterPic.value === '__none__'
+            ? '( ........................................ )'
+            : '( ' + picLabel + ' )';
+        } else {
+          printPicLabel.textContent = '';
+          printPicLabel.classList.add('hidden');
+          btnPrintFilteredText.textContent = 'Cetak Sesuai Filter';
+          printSigLeftName.textContent = '( ........................................ )';
         }
         const now = new Date();
         printDateNow.textContent = now.toLocaleDateString('id-ID', {
@@ -1008,6 +1277,17 @@ function doPost(e) {
       }
 
       function renderCharts(filtered, totals) {
+        if (chartFilterBadge) {
+          const activeParts = [];
+          if (filterPic.value !== 'all') {
+            activeParts.push('PIC: ' + (filterPic.value === '__none__' ? 'Tanpa PIC' : filterPic.value));
+          }
+          if (filterCategory.value !== 'all') activeParts.push(filterCategory.value);
+          if (filterType.value === 'income') activeParts.push('Pemasukan');
+          if (filterType.value === 'expense') activeParts.push('Pengeluaran');
+          if (filterStart.value || filterEnd.value) activeParts.push('Periode tertentu');
+          chartFilterBadge.textContent = activeParts.length ? 'Filter: ' + activeParts.join(' • ') : 'Semua data';
+        }
         if (typeof Chart === 'undefined') return;
 
         // 1. Comparison Chart
@@ -1030,6 +1310,7 @@ function doPost(e) {
             }]
           },
           options: {
+            animation: false,
             responsive: true,
             maintainAspectRatio: false,
             plugins: {
@@ -1089,6 +1370,7 @@ function doPost(e) {
             }]
           },
           options: {
+            animation: false,
             responsive: true,
             maintainAspectRatio: false,
             cutout: '60%',
@@ -1116,6 +1398,7 @@ function doPost(e) {
 
       function renderAll() {
         populateFilterCategories();
+        populateFilterPics();
         renderPrintMeta();
         const filtered = getFilteredTransactions();
         const totals = renderKPIs(filtered);
@@ -1131,6 +1414,13 @@ function doPost(e) {
         if (sheetAutoSync && sheetWebAppUrl) {
           if (orgSyncTimer) clearTimeout(orgSyncTimer);
           orgSyncTimer = setTimeout(() => pushToGoogleSheet(true), 1200);
+        }
+      });
+
+      orgNameInput.addEventListener('change', () => {
+        if (sheetAutoSync && sheetWebAppUrl) {
+          if (orgSyncTimer) clearTimeout(orgSyncTimer);
+          pushToGoogleSheet(true);
         }
       });
 
@@ -1231,7 +1521,12 @@ function doPost(e) {
         }
       });
 
-      [filterStart, filterEnd, filterType, filterCategory].forEach(el => {
+      filterType.addEventListener('change', () => {
+        if (filterType.value === 'income') chartCatMode.value = 'income';
+        if (filterType.value === 'expense') chartCatMode.value = 'expense';
+        renderAll();
+      });
+      [filterStart, filterEnd, filterCategory, filterPic].forEach(el => {
         el.addEventListener('change', renderAll);
       });
       filterSearch.addEventListener('input', renderAll);
@@ -1242,6 +1537,7 @@ function doPost(e) {
         filterEnd.value = '';
         filterType.value = 'all';
         filterCategory.value = 'all';
+        filterPic.value = 'all';
         filterSearch.value = '';
         renderAll();
       });
@@ -1250,6 +1546,13 @@ function doPost(e) {
         renderPrintMeta();
         window.print();
       });
+
+      btnPrintFiltered.addEventListener('click', () => {
+        renderPrintMeta();
+        window.print();
+      });
+
+      window.addEventListener('beforeprint', renderPrintMeta);
 
       btnExportJson.addEventListener('click', () => {
         const payload = {
@@ -1447,9 +1750,12 @@ function doPost(e) {
             const incomingJson = JSON.stringify(data.transactions);
             const currentJson = JSON.stringify(transactions);
             const hasChanged = incomingJson !== currentJson;
+            const orgChanged = !!(data.orgName && typeof data.orgName === 'string' && data.orgName !== orgName);
 
-            if (!silent || (data.transactions.length > 0 && hasChanged)) {
-              transactions = data.transactions;
+            if (!silent || (data.transactions.length > 0 && hasChanged) || orgChanged) {
+              if (!silent || data.transactions.length > 0) {
+                transactions = data.transactions;
+              }
               if (data.orgName && typeof data.orgName === 'string') {
                 orgName = data.orgName;
                 orgNameInput.value = orgName;
@@ -1545,6 +1851,81 @@ function doPost(e) {
         }
         document.body.removeChild(ta);
       }
+
+      // Multi-Project Listeners
+      projectSelect.addEventListener('change', e => {
+        switchProject(e.target.value);
+      });
+
+      function closeProjectModal() {
+        projectModal.classList.add('hidden');
+        projectModal.classList.remove('flex');
+      }
+
+      btnNewProject.addEventListener('click', () => {
+        newProjectNameInput.value = '';
+        newProjectSheetUrlInput.value = '';
+        newProjectTemplateSelect.value = 'empty';
+        projectModal.classList.remove('hidden');
+        projectModal.classList.add('flex');
+        newProjectNameInput.focus();
+      });
+
+      btnCloseProjectModal.addEventListener('click', closeProjectModal);
+      btnCancelProjectModal.addEventListener('click', closeProjectModal);
+
+      newProjectForm.addEventListener('submit', e => {
+        e.preventDefault();
+        const name = newProjectNameInput.value.trim();
+        const sheetUrl = newProjectSheetUrlInput.value.trim();
+        if (!name) {
+          showToast('Nama proyek wajib diisi.');
+          return;
+        }
+        if (sheetUrl && !sheetUrl.startsWith('https://script.google.com/')) {
+          showToast('URL Web App harus diawali https://script.google.com/...');
+          return;
+        }
+
+        syncCurrentStateToActiveProject();
+        const newId = 'proj-' + Date.now();
+        const initialTx = newProjectTemplateSelect.value === 'sample'
+          ? SAMPLE_TRANSACTIONS.map(item => ({ ...item, id: item.id + '-' + Date.now() }))
+          : [];
+
+        projects.push({
+          id: newId,
+          name: name,
+          transactions: initialTx,
+          sheetWebAppUrl: sheetUrl,
+          sheetAutoSync: !!sheetUrl
+        });
+        closeProjectModal();
+        switchProject(newId);
+      });
+
+      btnDeleteProject.addEventListener('click', () => {
+        if (projects.length <= 1) {
+          showToast('Minimal harus ada 1 proyek aktif.');
+          return;
+        }
+        const currentProj = projects.find(p => p.id === activeProjectId);
+        openConfirmModal(
+          'Hapus Proyek "' + (currentProj ? currentProj.name : orgName) + '"?',
+          'Seluruh data transaksi proyek ini di browser akan dihapus permanen (data di Google Sheets tidak ikut terhapus).',
+          () => {
+            projects = projects.filter(p => p.id !== activeProjectId);
+            activeProjectId = projects[0].id;
+            applyActiveProjectToState();
+            saveToStorage();
+            resetForm();
+            updateSheetStatusUI();
+            startAutoPullLoop();
+            renderAll();
+            showToast('Proyek dihapus. Aktif: ' + orgName);
+          }
+        );
+      });
 
       // Init
       loadFromStorage();
