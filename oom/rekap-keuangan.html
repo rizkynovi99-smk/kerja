@@ -132,7 +132,7 @@
 
         <label class="flex items-center gap-2.5 cursor-pointer select-none rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
           <input id="sheet-auto-sync" type="checkbox" class="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" />
-          <span class="text-xs font-medium text-slate-700">Kirim otomatis ke Google Sheets setiap kali tambah, edit, atau hapus transaksi</span>
+          <span class="text-xs font-medium text-slate-700">Auto-Sinkronisasi (otomatis tarik data berkala &amp; kirim ke Google Sheets setiap ada perubahan)</span>
         </label>
 
         <div class="flex flex-wrap items-center gap-2">
@@ -621,7 +621,10 @@ function doPost(e) {
       let chartCategory = null;
       let modalConfirmCallback = null;
       let sheetWebAppUrl = DEFAULT_SHEET_URL;
-      let sheetAutoSync = false;
+      let sheetAutoSync = true;
+      let isSyncing = false;
+      let autoPullTimer = null;
+      let orgSyncTimer = null;
 
       // DOM Refs
       const orgNameInput = document.getElementById('org-name-input');
@@ -765,7 +768,8 @@ function doPost(e) {
           if (savedName) orgName = savedName;
           const savedUrl = localStorage.getItem(SHEET_URL_KEY);
           sheetWebAppUrl = savedUrl !== null ? savedUrl : DEFAULT_SHEET_URL;
-          sheetAutoSync = localStorage.getItem(SHEET_AUTO_KEY) === '1';
+          const savedAuto = localStorage.getItem(SHEET_AUTO_KEY);
+          sheetAutoSync = savedAuto !== null ? savedAuto === '1' : true;
 
           const raw = localStorage.getItem(STORAGE_KEY);
           if (raw) {
@@ -1124,6 +1128,10 @@ function doPost(e) {
         orgName = e.target.value;
         saveToStorage();
         renderPrintMeta();
+        if (sheetAutoSync && sheetWebAppUrl) {
+          if (orgSyncTimer) clearTimeout(orgSyncTimer);
+          orgSyncTimer = setTimeout(() => pushToGoogleSheet(true), 1200);
+        }
       });
 
       typeButtons.forEach(btn => {
@@ -1280,6 +1288,7 @@ function doPost(e) {
             saveToStorage();
             renderAll();
             showToast(`Berhasil memulihkan ${list.length} transaksi.`);
+            if (sheetAutoSync && sheetWebAppUrl) pushToGoogleSheet(true);
           } catch (err) {
             showToast('Gagal membaca file JSON.');
           }
@@ -1325,6 +1334,7 @@ function doPost(e) {
             saveToStorage();
             renderAll();
             showToast('Data contoh berhasil dimuat.');
+            if (sheetAutoSync && sheetWebAppUrl) pushToGoogleSheet(true);
           }
         );
       });
@@ -1338,6 +1348,7 @@ function doPost(e) {
             saveToStorage();
             renderAll();
             showToast('Semua transaksi telah dikosongkan.');
+            if (sheetAutoSync && sheetWebAppUrl) pushToGoogleSheet(true);
           }
         );
       });
@@ -1365,11 +1376,32 @@ function doPost(e) {
         }
       }
 
+      function setSyncStatus(label, isSuccess) {
+        if (!sheetStatusText) return;
+        sheetStatusText.textContent = label;
+        sheetStatusText.className = isSuccess
+          ? 'mt-1.5 text-xs font-medium text-emerald-700'
+          : 'mt-1.5 text-xs text-slate-500';
+      }
+
+      function startAutoPullLoop() {
+        if (autoPullTimer) clearInterval(autoPullTimer);
+        if (sheetAutoSync && sheetWebAppUrl) {
+          autoPullTimer = setInterval(() => {
+            if (!document.hidden && !txIdInput.value) {
+              pullFromGoogleSheet(true, true);
+            }
+          }, 30000);
+        }
+      }
+
       async function pushToGoogleSheet(silent) {
         if (!sheetWebAppUrl) {
           if (!silent) showToast('Masukkan dan simpan URL Web App Google Sheets terlebih dahulu.');
           return;
         }
+        if (isSyncing && silent) return;
+        isSyncing = true;
         try {
           if (!silent) showToast('Mengirim data ke Google Sheets...');
           const res = await fetch(sheetWebAppUrl, {
@@ -1380,41 +1412,73 @@ function doPost(e) {
           if (!res.ok) throw new Error('HTTP ' + res.status);
           const data = await res.json();
           if (data && data.status === 'ok') {
-            if (!silent) showToast('Berhasil mengirim ' + (data.count ?? transactions.length) + ' transaksi ke Google Sheets.');
+            const jam = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+            setSyncStatus('Status: Tersinkron otomatis (' + jam + ').', true);
+            if (!silent) {
+              showToast('Berhasil mengirim ' + (data.count ?? transactions.length) + ' transaksi ke Google Sheets.');
+            } else {
+              showToast('Data otomatis terkirim ke Google Sheets.');
+            }
           } else {
             throw new Error('Respons tidak valid');
           }
         } catch (err) {
-          showToast('Gagal sinkron ke Google Sheets. Periksa URL Web App & izin akses.');
+          if (!silent) {
+            showToast('Gagal sinkron ke Google Sheets. Periksa URL Web App & izin akses.');
+          }
+        } finally {
+          isSyncing = false;
         }
       }
 
-      async function pullFromGoogleSheet() {
+      async function pullFromGoogleSheet(silent, isBackgroundPoll) {
         if (!sheetWebAppUrl) {
-          showToast('Masukkan dan simpan URL Web App Google Sheets terlebih dahulu.');
+          if (!silent) showToast('Masukkan dan simpan URL Web App Google Sheets terlebih dahulu.');
           return;
         }
+        if (isSyncing && silent) return;
+        isSyncing = true;
         try {
-          showToast('Mengambil data dari Google Sheets...');
+          if (!silent) showToast('Mengambil data dari Google Sheets...');
           const res = await fetch(sheetWebAppUrl);
           if (!res.ok) throw new Error('HTTP ' + res.status);
           const data = await res.json();
           if (data && Array.isArray(data.transactions)) {
-            transactions = data.transactions;
-            if (data.orgName && typeof data.orgName === 'string') {
-              orgName = data.orgName;
-              orgNameInput.value = orgName;
+            const incomingJson = JSON.stringify(data.transactions);
+            const currentJson = JSON.stringify(transactions);
+            const hasChanged = incomingJson !== currentJson;
+
+            if (!silent || (data.transactions.length > 0 && hasChanged)) {
+              transactions = data.transactions;
+              if (data.orgName && typeof data.orgName === 'string') {
+                orgName = data.orgName;
+                orgNameInput.value = orgName;
+              }
+              saveToStorage();
+              renderAll();
             }
-            saveToStorage();
-            renderAll();
-            sheetsModal.classList.add('hidden');
-            sheetsModal.classList.remove('flex');
-            showToast('Berhasil menarik ' + transactions.length + ' transaksi dari Google Sheets.');
+
+            const jam = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+            setSyncStatus('Status: Terhubung & tersinkron (' + jam + ').', true);
+
+            if (!silent) {
+              sheetsModal.classList.add('hidden');
+              sheetsModal.classList.remove('flex');
+              showToast('Berhasil menarik ' + transactions.length + ' transaksi dari Google Sheets.');
+            } else if (!isBackgroundPoll && data.transactions.length > 0) {
+              showToast('Auto-tarik berhasil: ' + data.transactions.length + ' transaksi dari Google Sheets.');
+            } else if (isBackgroundPoll && hasChanged && data.transactions.length > 0) {
+              showToast('Data diperbarui otomatis dari Google Sheets.');
+            }
           } else {
             throw new Error('Format data tidak sesuai');
           }
         } catch (err) {
-          showToast('Gagal mengambil data dari Google Sheets. Pastikan URL & deployment benar.');
+          if (!silent) {
+            showToast('Gagal mengambil data dari Google Sheets. Pastikan URL & deployment benar.');
+          }
+        } finally {
+          isSyncing = false;
         }
       }
 
@@ -1439,16 +1503,19 @@ function doPost(e) {
         sheetAutoSync = sheetAutoSyncCheckbox.checked;
         saveToStorage();
         updateSheetStatusUI();
+        startAutoPullLoop();
+        if (sheetAutoSync && sheetWebAppUrl) pullFromGoogleSheet(true, false);
         showToast(val ? 'Pengaturan Google Sheets disimpan.' : 'Koneksi Google Sheets diputus.');
       });
 
       sheetAutoSyncCheckbox.addEventListener('change', () => {
         sheetAutoSync = sheetAutoSyncCheckbox.checked;
         saveToStorage();
+        startAutoPullLoop();
       });
 
       btnPushSheet.addEventListener('click', () => pushToGoogleSheet(false));
-      btnPullSheet.addEventListener('click', pullFromGoogleSheet);
+      btnPullSheet.addEventListener('click', () => pullFromGoogleSheet(false));
 
       btnCopyGas.addEventListener('click', () => {
         const code = gasCodeBlock.textContent;
@@ -1486,6 +1553,15 @@ function doPost(e) {
       renderAll();
       if (window.lucide) {
         window.lucide.createIcons();
+      }
+      if (sheetWebAppUrl) {
+        pullFromGoogleSheet(true, false);
+        startAutoPullLoop();
+        window.addEventListener('focus', () => {
+          if (sheetAutoSync && sheetWebAppUrl && !txIdInput.value) {
+            pullFromGoogleSheet(true, true);
+          }
+        });
       }
     })();
   </script>
